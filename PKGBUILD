@@ -1,7 +1,7 @@
 # Maintainer: Florian Loitsch <florian@toit.io>
 pkgname=shift_layout
 pkgver=1.0.0
-pkgrel=12
+pkgrel=13
 pkgdesc="Customized keyboard layout shifting digits"
 arch=('x86_64')
 url="https://github.com/floitsch/keyboard_layout"
@@ -21,6 +21,8 @@ source=(
   "evdev_dv_shifted.xml"
   "90-custom-keyboard.hwdb"
   "90-shift-layout-dell-precision-5490.hwdb"
+  "91-shift-layout-kinesis-dvorak.hwdb"
+  "70-shift-layout-usb-keyboard.rules"
   "90-shift-layout-mouse.conf"
   "mouse-meta-toggle.c"
   "check-mouse-proxy.c::file://$startdir/tests/check-mouse-proxy.c"
@@ -38,6 +40,8 @@ md5sums=('4cfa726b4f987f3f5877419faa5b2f9c'
          '20258133f4319699fc37cab174f27830'
          'f60bb08fb582050c9e15f13f63cf283d'
          '431a0ce00ca6603746a5e26f29d0c590'
+         'd0d30db2a56f4d1d6cff6c6aecad4192'
+         'c349853f1684f008ef2da88db5a14e92'
          '9f459a678a66fcaa12120f875ccd3963'
          'faf0e789c8e5b2bf264d1ee6c199fbe7'
          '118ba879d4dc657017a68b7e51cacad8'
@@ -73,6 +77,10 @@ package() {
 		"$pkgdir/etc/udev/hwdb.d/90-custom-keyboard.hwdb"
 	install -Dm644 "$srcdir/90-shift-layout-dell-precision-5490.hwdb" \
 		"$pkgdir/etc/udev/hwdb.d/90-shift-layout-dell-precision-5490.hwdb"
+	install -Dm644 "$srcdir/91-shift-layout-kinesis-dvorak.hwdb" \
+		"$pkgdir/etc/udev/hwdb.d/91-shift-layout-kinesis-dvorak.hwdb"
+	install -Dm644 "$srcdir/70-shift-layout-usb-keyboard.rules" \
+		"$pkgdir/usr/lib/udev/rules.d/70-shift-layout-usb-keyboard.rules"
 	install -Dm644 "$srcdir/90-shift-layout-mouse.conf" \
 		"$pkgdir/usr/share/X11/xorg.conf.d/90-shift-layout-mouse.conf"
 	install -Dm755 mouse-meta-toggle \

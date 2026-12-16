@@ -13,6 +13,7 @@ Depends: ${misc:Depends}, systemd, udev, xkb-data (>= 2.46)
 Description: shifted US and Dvorak keyboard layouts
  Installs custom XKB layouts with unshifted punctuation on the digit row and
  hardware-database remaps for the original Carbon X1 and a Dell Precision 5490.
+ With us_shifted selected, the Kinesis Advantage2 produces shifted Dvorak.
 
 Package: shift-layout-dell-dvorak
 Architecture: all

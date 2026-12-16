@@ -1,3 +1,10 @@
+shift-layout (1.0.0-5) unstable; urgency=medium
+
+  * Detect the Kinesis Advantage2 by USB ID and apply shifted Dvorak
+    keycodes with the shared us_shifted XKB layout.
+
+ -- Florian Loitsch <florian@toit.io>  Wed, 16 Dec 2026 17:36:07 +0100
+
 shift-layout (1.0.0-4) unstable; urgency=medium
 
   * Use a separate extra button for mouse scrolling so cancelled gestures

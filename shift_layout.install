@@ -1,5 +1,6 @@
 refresh_hwdb() {
   systemd-hwdb update
+  udevadm control --reload
   udevadm trigger --subsystem-match=input
 }
 

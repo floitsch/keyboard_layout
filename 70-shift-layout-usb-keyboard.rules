@@ -1,0 +1,4 @@
+# Match the keyboard interface and skip the mouse and media interfaces.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", \
+  IMPORT{builtin}="hwdb --subsystem=input --lookup-prefix=shift-layout:", \
+  IMPORT{builtin}="keyboard"

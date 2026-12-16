@@ -20,7 +20,8 @@ The package installs:
 
 - The `us_shifted` and `dv_shifted` XKB layouts and their XML fragments under
   `/usr/share/xkeyboard-config-2/`.
-- The Carbon and Dell keyboard hwdb files under `/etc/udev/hwdb.d/`.
+- The Carbon, Dell and Kinesis keyboard hwdb files under `/etc/udev/hwdb.d/`
+  and the USB keyboard rule under `/usr/lib/udev/rules.d/`.
 - The mouse proxy at `/usr/lib/shift_layout/mouse-meta-toggle` and the system
   unit `shift-layout-mouse.service`.
 
@@ -32,16 +33,16 @@ below.
 ## Linux installation (Debian and Ubuntu)
 
 The Debian packages target Ubuntu 26.04 / xkb-data 2.46 or newer and Plasma 6.
-The main Debian package contains the keyboard layouts and the Carbon and Dell
-hwdb rules. The mouse proxy is a separate optional package. Build and install
-them from the repository root:
+The main Debian package contains the keyboard layouts and udev rules. The mouse
+proxy is a separate optional package. Build and install them from the repository
+root:
 
 ```sh
 sudo apt install debhelper
 dpkg-buildpackage --no-sign --build=binary
-sudo apt install ../shift-layout_1.0.0-4_all.deb
+sudo apt install ../shift-layout_1.0.0-5_all.deb
 # Optional mouse gesture proxy:
-sudo apt install ../shift-layout-mouse_1.0.0-4_*.deb
+sudo apt install ../shift-layout-mouse_1.0.0-5_*.deb
 ```
 
 Installing through the package keeps all copied files tracked by `dpkg`. The
@@ -71,23 +72,16 @@ system X11 defaults:
 sudo localectl --no-convert set-x11-keymap us_shifted,us dell101 ,dvorak
 ```
 
-Use `dv_shifted` as the first layout instead if you want shifted Dvorak.
+Use `dv_shifted` as the first layout for a global Dvorak setup with the
+device-specific Dvorak remaps disabled.
 `--no-convert` leaves the console keymap unchanged.
 
 `setxkbmap` is for X11. Configure the layout in the compositor for Wayland.
 The package installs separate XML fragments but does not merge them into the
 main XKB layout registry, so the layouts may not appear in KDE's layout picker.
 
-For **shifted Dvorak internally and shifted US externally** on the Dell
-Precision 5490, install the optional internal-keyboard translation package:
-
-```sh
-sudo apt install ../shift-layout-dell-dvorak_1.0.0-4_all.deb
-```
-
-KWin uses one keyboard layout for all devices. This package translates only
-the Dell's internal keycodes to Dvorak before the compositor processes them.
-Configure shifted US in Plasma 6 Wayland and reload its keyboard configuration:
+For either per-keyboard setup below, configure the shared `us_shifted` layout
+in Plasma 6 Wayland and reload its keyboard configuration:
 
 ```sh
 kwriteconfig6 --file kxkbrc --group Layout --key LayoutList --notify us_shifted
@@ -96,24 +90,49 @@ kwriteconfig6 --file kxkbrc --group Layout --key Use --type bool --notify true
 kwriteconfig6 --file kxkbrc --group Layout --key Model --notify pc105
 ```
 
-The internal keyboard then produces shifted Dvorak, including the Dell modifier
-remaps, while external keyboards produce shifted US. Do not select `dv_shifted`
-with this optional package installed: that would translate the internal keys
-twice. To return to selecting Dvorak in XKB, remove the optional package and
-reboot so the kernel discards its previous scan-code mappings. Older X11
-device-specific configuration must also use `us_shifted` while this package is
-installed.
-The hardware remap also affects the internal keyboard at the login screen and
-console (the shifted punctuation still requires the desktop XKB layout).
-`setxkbmap` only affects X11 and cannot configure KWin's Wayland keyboard layout.
 The `--notify` option tells current KWin versions to reload immediately when a
 value changes. Log out and in if the configuration was already saved without
 notification.
 
+### Automatic layouts for the two USB keyboards
+
+Select `us_shifted` as the desktop layout. Udev matches the Kinesis Advantage2
+keyboard interface by USB ID `29ea:0102` at boot and on every connection. It
+translates that keyboard's keycodes so the shared desktop layout produces the
+same characters as `dv_shifted`. The original Kinesis (`05f3:0007`) uses
+`us_shifted` directly. Both keyboards can be used at the same time.
+
+Keep the Advantage2 firmware in QWERTY mode. The translation expects QWERTY
+keycodes and the shared `us_shifted` XKB layout. To disable the translation,
+mask the packaged rule and reconnect the Advantage2 to reset its kernel
+keymap:
+
+```sh
+sudo ln -s /dev/null /etc/udev/rules.d/70-shift-layout-usb-keyboard.rules
+sudo udevadm control --reload
+```
+
+### Shifted Dvorak on the Dell Precision 5490
+
+Install the optional internal-keyboard translation package:
+
+```sh
+sudo apt install ../shift-layout-dell-dvorak_1.0.0-5_all.deb
+```
+
+This package translates the Dell's internal keycodes to Dvorak before the
+compositor processes them. The internal keyboard produces shifted Dvorak with
+the Dell modifier remaps. External keyboards follow the USB rules above. To
+select Dvorak in XKB again, remove the optional package and reboot so the kernel
+discards its previous scan-code mappings. Use `us_shifted` in any X11
+configuration for a keyboard with an active Dvorak device remap.
+The hardware remap also affects the internal keyboard at the login screen and
+console (the shifted punctuation still requires the desktop XKB layout).
+
 Check both keyboard mappings without modifying devices with
 `python3 tests/check-keyboards.py` (requires libxkbcommon, xkb-data and Linux
-input headers). It compares the internal translation against `dv_shifted` at
-both Shift levels and checks the external layout's punctuation and letters.
+input headers). It compares the Dell and Advantage2 translations against
+`dv_shifted` at both Shift levels and checks shifted US punctuation and letters.
 
 ### References
 

@@ -34,9 +34,15 @@ for layout in ('us_shifted', 'dv_shifted'):
     keymaps[layout] = lib.xkb_keymap_new_from_names(context, C.byref(names), 0)
     assert keymaps[layout], layout
 temporary.cleanup()
-codes = {name.lower(): int(number) for name, number in re.findall(r'^#define KEY_(\w+)\s+(\d+)\b', pathlib.Path('/usr/include/linux/input-event-codes.h').read_text(), re.M)}
+codes = {
+    name.removeprefix('KEY_').lower(): int(number, 0)
+    for name, number in re.findall(
+        r'^#define ((?:KEY|BTN)_\w+)\s+(0x[\da-fA-F]+|\d+)\b',
+        pathlib.Path('/usr/include/linux/input-event-codes.h').read_text(), re.M,
+    )
+}
 def remaps(filename):
-    return {int(scan, 16): codes[key] for scan, key in re.findall(r'^ KEYBOARD_KEY_([0-9a-f]+)=(\w+)', (repo / filename).read_text(), re.M) if int(scan, 16) < 256}
+    return {int(scan, 16): codes[key] for scan, key in re.findall(r'^ KEYBOARD_KEY_([0-9a-f]+)=(\w+)', (repo / filename).read_text(), re.M)}
 base = remaps('90-custom-keyboard.hwdb')
 base.update(remaps('90-shift-layout-dell-precision-5490.hwdb'))
 translated = base | remaps('91-shift-layout-dell-dvorak.hwdb')
@@ -55,3 +61,21 @@ for scan, plain, shifted in [(2, '!', '1'), (10, '<', '9'), (11, '>', '0'), (51,
     for level, expected in enumerate((plain, shifted)):
         assert symbols('us_shifted', scan, level) == (ord(expected),)
 print('PASS: 176 internal key/Shift combinations match shifted Dvorak; external shifted-US punctuation and letters match.')
+
+# USB HID keyboard page (0x07) uses consecutive usages for A–Z and 1–0.
+usb_keys = dict(enumerate('abcdefghijklmnopqrstuvwxyz1234567890', 0x04))
+usb_keys.update({
+    0x2d: 'minus', 0x2e: 'equal', 0x2f: 'leftbrace', 0x30: 'rightbrace',
+    0x31: 'backslash', 0x33: 'semicolon', 0x34: 'apostrophe', 0x35: 'grave',
+    0x36: 'comma', 0x37: 'dot', 0x38: 'slash',
+})
+kinesis = remaps('91-shift-layout-kinesis-dvorak.hwdb')
+assert kinesis.keys() <= {0x70000 + usage for usage in usb_keys}
+for usage, name in usb_keys.items():
+    code = codes[name]
+    translated_code = kinesis.get(0x70000 + usage, code)
+    for level in (0, 1):
+        expected = symbols('dv_shifted', code, level)
+        actual = symbols('us_shifted', translated_code, level)
+        assert actual == expected, (hex(usage), level, actual, expected)
+print('PASS: 94 Kinesis key/Shift combinations match shifted Dvorak.')
