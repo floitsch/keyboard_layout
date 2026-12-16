@@ -1,7 +1,7 @@
 # Maintainer: Florian Loitsch <florian@toit.io>
 pkgname=shift_layout
 pkgver=1.0.0
-pkgrel=11
+pkgrel=12
 pkgdesc="Customized keyboard layout shifting digits"
 arch=('x86_64')
 url="https://github.com/floitsch/keyboard_layout"
@@ -23,12 +23,13 @@ source=(
   "90-shift-layout-dell-precision-5490.hwdb"
   "90-shift-layout-mouse.conf"
   "mouse-meta-toggle.c"
+  "check-mouse-proxy.c::file://$startdir/tests/check-mouse-proxy.c"
   "shift-layout-mouse.service"
-  "plasma/org.floitsch.shiftlayout.status/metadata.json"
-  "plasma/org.floitsch.shiftlayout.status/contents/ui/main.qml"
-  "plasma/org.floitsch.shiftlayout.status/contents/ui/configGeneral.qml"
-  "plasma/org.floitsch.shiftlayout.status/contents/config/main.xml"
-  "plasma/org.floitsch.shiftlayout.status/contents/config/config.qml"
+  "metadata.json::file://$startdir/plasma/org.floitsch.shiftlayout.status/metadata.json"
+  "main.qml::file://$startdir/plasma/org.floitsch.shiftlayout.status/contents/ui/main.qml"
+  "configGeneral.qml::file://$startdir/plasma/org.floitsch.shiftlayout.status/contents/ui/configGeneral.qml"
+  "main.xml::file://$startdir/plasma/org.floitsch.shiftlayout.status/contents/config/main.xml"
+  "config.qml::file://$startdir/plasma/org.floitsch.shiftlayout.status/contents/config/config.qml"
   )
 noextract=()
 md5sums=('4cfa726b4f987f3f5877419faa5b2f9c'
@@ -37,8 +38,9 @@ md5sums=('4cfa726b4f987f3f5877419faa5b2f9c'
          '20258133f4319699fc37cab174f27830'
          'f60bb08fb582050c9e15f13f63cf283d'
          '431a0ce00ca6603746a5e26f29d0c590'
-         '99d45043f950ba4e8f226bba6ae57583'
-         'd3f8ebf8181cfe737aab3d8377b2e5bf'
+         '9f459a678a66fcaa12120f875ccd3963'
+         'faf0e789c8e5b2bf264d1ee6c199fbe7'
+         '118ba879d4dc657017a68b7e51cacad8'
          '10002f1e360f8de58eca38e2296936c5'
          '8ae91623f4198bab84bc867eda5d6c02'
          'b510919fbe5996740f9a8b68f13443b6'
@@ -49,6 +51,13 @@ md5sums=('4cfa726b4f987f3f5877419faa5b2f9c'
 build() {
 	cc $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror \
 		-o mouse-meta-toggle "$srcdir/mouse-meta-toggle.c" $LDFLAGS
+}
+
+check() {
+	./mouse-meta-toggle --self-test
+	cc $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror -I"$srcdir" \
+		-o check-mouse-proxy "$srcdir/check-mouse-proxy.c" $LDFLAGS
+	./check-mouse-proxy
 }
 
 package() {

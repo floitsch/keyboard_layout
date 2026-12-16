@@ -1,3 +1,12 @@
+shift-layout (1.0.0-4) unstable; urgency=medium
+
+  * Use a separate extra button for mouse scrolling so cancelled gestures
+    cannot replay a Back click into the focused application.
+  * Consume both Linux Back button codes and add event forwarding tests.
+  * Update X11 defaults and Wayland configuration instructions for button 279.
+
+ -- Florian Loitsch <florian@toit.io>  Sun, 01 Nov 2026 14:30:00 +0100
+
 shift-layout (1.0.0-3) unstable; urgency=medium
 
   * Install layouts in the canonical xkeyboard-config-2 directory so custom

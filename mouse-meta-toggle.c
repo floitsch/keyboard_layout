@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Toit contributors.
+// Copyright (C) 2026 Florian Loitsch.
 // SPDX-License-Identifier: Unlicense
 
 #define _GNU_SOURCE
@@ -25,6 +25,9 @@
 #define DEFAULT_DEVICE "/dev/input/by-id/usb-1ea7_2.4G_Mouse-if01-event-mouse"
 #define DEFAULT_MOTION_THRESHOLD 12U
 #define BACK_SCAN_CODE 0x90004U
+// libinput can replay a scroll button as a click when scrolling is cancelled.
+// Use an extra button with no navigation meaning, never Back or Forward.
+#define SCROLL_BUTTON BTN_TASK
 #define STATUS_DIRECTORY "/run/shift-layout-mouse"
 #define BITS_PER_LONG (sizeof(unsigned long) * 8U)
 #define NBITS(max) (((max) / BITS_PER_LONG) + 1U)
@@ -286,7 +289,10 @@ static int apply_actions(
     publish_status(actions->meta ? "meta" : "idle");
   }
   if (actions->scroll >= 0) {
-    if (emit_key(mouse_fd, BTN_SIDE, actions->scroll) < 0) return -1;
+    if (emit_key(mouse_fd, SCROLL_BUTTON, actions->scroll) < 0) {
+      perror("emit scroll action");
+      return -1;
+    }
     fprintf(stderr, "scroll %s\n", actions->scroll ? "locked" : "released");
     publish_status(actions->scroll ? "scroll" : "idle");
   }
@@ -328,14 +334,15 @@ static int create_virtual_mouse(int input_fd) {
   }
 
   for (unsigned code = BTN_MISC; code <= KEY_MAX; ++code) {
+    if (code == BTN_SIDE || code == BTN_BACK) continue;
     if (bit_is_set(key_bits, code) && ioctl(fd, UI_SET_KEYBIT, code) < 0) {
       perror("UI_SET_KEYBIT");
       goto error;
     }
   }
-  if (ioctl(fd, UI_SET_KEYBIT, BTN_SIDE) < 0 ||
+  if (ioctl(fd, UI_SET_KEYBIT, SCROLL_BUTTON) < 0 ||
       ioctl(fd, UI_SET_KEYBIT, BTN_EXTRA) < 0) {
-    perror("UI_SET_KEYBIT side buttons");
+    perror("UI_SET_KEYBIT scroll and forward buttons");
     goto error;
   }
   for (unsigned code = 0; code <= REL_MAX; ++code) {
@@ -473,6 +480,51 @@ static int open_mouse_device(const char *device) {
   return pointer_fd;
 }
 
+static int process_event(struct gesture_state *state, uint32_t *last_scan,
+                         const struct input_event *event, unsigned threshold,
+                         int mouse_fd, int keyboard_fd) {
+  struct actions actions = no_actions();
+  if (event->type == EV_MSC && event->code == MSC_SCAN) {
+    *last_scan = (uint32_t)event->value;
+    return 0;
+  }
+  if (event->type == EV_SYN && event->code == SYN_DROPPED) {
+    fprintf(stderr, "input event buffer overrun; reconnecting\n");
+    return -1;
+  }
+  if (event->type == EV_KEY) {
+    bool is_back = event->code == BTN_SIDE || event->code == BTN_BACK ||
+                   *last_scan == BACK_SCAN_CODE;
+    *last_scan = 0;
+    if (is_back) {
+      actions = handle_back(state, event->value);
+      return apply_actions(mouse_fd, keyboard_fd, &actions);
+    }
+  }
+  if (event->type == EV_REL &&
+      (event->code == REL_X || event->code == REL_Y)) {
+    actions = handle_motion(state, event->value, threshold);
+    if (apply_actions(mouse_fd, keyboard_fd, &actions) < 0) return -1;
+  }
+  if (event->type == EV_MSC) return 0;
+  if (write(mouse_fd, event, sizeof(*event)) != (ssize_t)sizeof(*event)) {
+    perror("forward mouse event");
+    return -1;
+  }
+  if (event->type == EV_SYN) *last_scan = 0;
+  return 0;
+}
+
+static void release_gesture(
+    const struct gesture_state *state, int mouse_fd, int keyboard_fd) {
+  if (state->meta_locked && keyboard_fd >= 0) {
+    emit_key(keyboard_fd, KEY_LEFTMETA, 0);
+  }
+  if (state->scroll_locked && mouse_fd >= 0) {
+    emit_key(mouse_fd, SCROLL_BUTTON, 0);
+  }
+}
+
 static int run_proxy(const char *device, unsigned threshold) {
   struct gesture_state state = {0};
   struct input_id mouse_id = {0};
@@ -521,54 +573,16 @@ static int run_proxy(const char *device, unsigned threshold) {
 
     size_t count = (size_t)size / sizeof(events[0]);
     for (size_t i = 0; i < count; ++i) {
-      struct input_event *event = &events[i];
-      struct actions actions = no_actions();
-
-      if (event->type == EV_MSC && event->code == MSC_SCAN) {
-        last_scan = (uint32_t)event->value;
-        continue;
-      }
-      if (event->type == EV_SYN && event->code == SYN_DROPPED) {
-        fprintf(stderr, "input event buffer overrun; reconnecting\n");
+      if (process_event(&state, &last_scan, &events[i], threshold,
+                        mouse_fd, keyboard_fd) < 0) {
         goto cleanup;
       }
-      if (event->type == EV_KEY) {
-        bool is_back = event->code == BTN_SIDE || last_scan == BACK_SCAN_CODE;
-        last_scan = 0;
-        if (is_back) {
-          actions = handle_back(&state, event->value);
-          if (apply_actions(mouse_fd, keyboard_fd, &actions) < 0) {
-            perror("emit gesture action");
-            goto cleanup;
-          }
-          continue;
-        }
-      }
-      if (event->type == EV_REL &&
-          (event->code == REL_X || event->code == REL_Y)) {
-        actions = handle_motion(&state, event->value, threshold);
-        if (apply_actions(mouse_fd, keyboard_fd, &actions) < 0) {
-          perror("emit gesture action");
-          goto cleanup;
-        }
-      }
-      if (event->type == EV_MSC) continue;
-      if (write(mouse_fd, event, sizeof(*event)) != (ssize_t)sizeof(*event)) {
-        perror("forward mouse event");
-        goto cleanup;
-      }
-      if (event->type == EV_SYN) last_scan = 0;
     }
   }
 
 cleanup:
   publish_status("waiting");
-  if (state.meta_locked && keyboard_fd >= 0) {
-    emit_key(keyboard_fd, KEY_LEFTMETA, 0);
-  }
-  if (state.scroll_locked && mouse_fd >= 0) {
-    emit_key(mouse_fd, BTN_SIDE, 0);
-  }
+  release_gesture(&state, mouse_fd, keyboard_fd);
   if (keyboard_fd >= 0 || mouse_fd >= 0) usleep(20000);
   destroy_virtual_device(keyboard_fd);
   destroy_virtual_device(mouse_fd);

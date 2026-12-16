@@ -7,8 +7,11 @@ override_dh_auto_build:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Werror \
 		-o mouse-meta-toggle mouse-meta-toggle.c $(LDFLAGS)
 	./mouse-meta-toggle --self-test
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Werror -I. \
+		-o check-mouse-proxy tests/check-mouse-proxy.c $(LDFLAGS)
+	./check-mouse-proxy
 	sh plasma/install-widget.sh --plasma-version 6 --destdir debian/widget-stage
 
 override_dh_auto_clean:
-	$(RM) mouse-meta-toggle
+	$(RM) mouse-meta-toggle check-mouse-proxy
 	rm -rf debian/widget-stage

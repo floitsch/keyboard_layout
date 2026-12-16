@@ -12,4 +12,5 @@
 /debian/*.debhelper
 /debian/*.substvars
 /mouse-meta-toggle
+/check-mouse-proxy
 /dist/

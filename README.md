@@ -39,9 +39,9 @@ them from the repository root:
 ```sh
 sudo apt install debhelper
 dpkg-buildpackage --no-sign --build=binary
-sudo apt install ../shift-layout_1.0.0-3_all.deb
+sudo apt install ../shift-layout_1.0.0-4_all.deb
 # Optional mouse gesture proxy:
-sudo apt install ../shift-layout-mouse_1.0.0-3_*.deb
+sudo apt install ../shift-layout-mouse_1.0.0-4_*.deb
 ```
 
 Installing through the package keeps all copied files tracked by `dpkg`. The
@@ -82,7 +82,7 @@ For **shifted Dvorak internally and shifted US externally** on the Dell
 Precision 5490, install the optional internal-keyboard translation package:
 
 ```sh
-sudo apt install ../shift-layout-dell-dvorak_1.0.0-3_all.deb
+sudo apt install ../shift-layout-dell-dvorak_1.0.0-4_all.deb
 ```
 
 KWin uses one keyboard layout for all devices. This package translates only
@@ -212,12 +212,19 @@ load the module with `sudo modprobe uinput` and restart the service.
 
 ### Enable scrolling in KDE
 
-The proxy holds `BTN_SIDE` (Linux input button 275) to request scrolling. KWin
-must be configured to turn that button into scrolling on the virtual pointer.
+The proxy holds `BTN_TASK` (Linux input button 279, X11 button 12) to request
+scrolling. KWin must be configured to turn that button into scrolling on the
+virtual pointer. This is a separate extra button: libinput can replay the scroll
+button as an ordinary click when a gesture ends before any scrolling occurs.
+Using the physical Back button (`BTN_SIDE`) for this signal caused accidental
+Back navigation. Physical Back clicks are consumed by the proxy.
+
+After upgrading from a version that used button 275, reapply the settings below
+to the virtual pointer. On Wayland, scrolling settings are saved per device name.
 
 #### X11
 
-The packages install `90-shift-layout-mouse.conf`, which configures button 8
+The packages install `90-shift-layout-mouse.conf`, which configures button 12
 scrolling for the virtual `Shift Layout Mouse Proxy` on the next X server
 start. To configure the current session without logging out, find the proxy and
 set its libinput properties directly:
@@ -225,7 +232,7 @@ set its libinput properties directly:
 ```sh
 xinput list --short
 xinput set-prop "Shift Layout Mouse Proxy" "libinput Scroll Method Enabled" 0 0 1
-xinput set-prop "Shift Layout Mouse Proxy" "libinput Button Scrolling Button" 8
+xinput set-prop "Shift Layout Mouse Proxy" "libinput Button Scrolling Button" 12
 ```
 
 #### Wayland
@@ -254,9 +261,11 @@ Choose `Shift Layout Mouse Proxy`; its kernel path also contains
 
 ```sh
 busctl --user set-property org.kde.KWin "$pointer" \
-  org.kde.KWin.InputDevice scrollButton u 275
+  org.kde.KWin.InputDevice scrollButton u 279
 busctl --user set-property org.kde.KWin "$pointer" \
   org.kde.KWin.InputDevice scrollOnButtonDown b true
+busctl --user set-property org.kde.KWin "$pointer" \
+  org.kde.KWin.InputDevice scrollButtonLock b false
 ```
 
 For left-handed buttons, select **Shift Layout Mouse Proxy** in KDE's Mouse
