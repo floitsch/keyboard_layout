@@ -1,3 +1,10 @@
+shift-layout (1.0.0-6) unstable; urgency=medium
+
+  * Support the Instant USB Gaming Mouse alongside the original 2.4G Mouse.
+    Both share the Meta lock and can cancel button scrolling.
+
+ -- Florian Loitsch <florian@toit.io>  Thu, 17 Dec 2026 10:41:05 +0100
+
 shift-layout (1.0.0-5) unstable; urgency=medium
 
   * Detect the Kinesis Advantage2 by USB ID and apply shifted Dvorak

@@ -40,9 +40,9 @@ root:
 ```sh
 sudo apt install debhelper
 dpkg-buildpackage --no-sign --build=binary
-sudo apt install ../shift-layout_1.0.0-5_all.deb
+sudo apt install ../shift-layout_1.0.0-6_all.deb
 # Optional mouse gesture proxy:
-sudo apt install ../shift-layout-mouse_1.0.0-5_*.deb
+sudo apt install ../shift-layout-mouse_1.0.0-6_*.deb
 ```
 
 Installing through the package keeps all copied files tracked by `dpkg`. The
@@ -117,7 +117,7 @@ sudo udevadm control --reload
 Install the optional internal-keyboard translation package:
 
 ```sh
-sudo apt install ../shift-layout-dell-dvorak_1.0.0-5_all.deb
+sudo apt install ../shift-layout-dell-dvorak_1.0.0-6_all.deb
 ```
 
 This package translates the Dell's internal keycodes to Dvorak before the
@@ -128,6 +128,31 @@ discards its previous scan-code mappings. Use `us_shifted` in any X11
 configuration for a keyboard with an active Dvorak device remap.
 The hardware remap also affects the internal keyboard at the login screen and
 console (the shifted punctuation still requires the desktop XKB layout).
+
+### SDDM login screen with device-specific Dvorak
+
+SDDM can run its own X server even when Plasma uses Wayland. To use the same
+layout there, install the shared X11 rule from the repository root:
+
+```sh
+sudo install -Dm644 99-shift-layout-dell-dvorak.conf \
+  /etc/X11/xorg.conf.d/99-shift-layout-dell-dvorak.conf
+```
+
+This rule selects `us_shifted` for every keyboard and overrides earlier
+device-specific rules such as `90-keyboard-layouts.conf`. The active hardware
+remaps then supply Dvorak for the Dell and Advantage2. If you use a global XKB
+layout instead, remove this rule so SDDM uses your system X11 defaults.
+
+If you use a left-handed pointer in Plasma, this X11 rule applies that setting
+at the login screen:
+
+```sh
+sudo install -Dm644 99-shift-layout-mouse-left-handed.conf \
+  /etc/X11/xorg.conf.d/99-shift-layout-mouse-left-handed.conf
+```
+
+The rules take effect the next time SDDM starts its X server.
 
 Check both keyboard mappings without modifying devices with
 `python3 tests/check-keyboards.py` (requires libxkbcommon, xkb-data and Linux
@@ -183,8 +208,9 @@ the keyboard match and mappings for another keyboard. See the
 
 ## Mouse gestures on KDE Wayland
 
-The `shift-layout-mouse` system service proxies the `1ea7:0066` 2.4G Mouse
-through virtual mouse and keyboard devices. Its back button behaves as follows:
+The `shift-layout-mouse` system service proxies the `1ea7:0066` 2.4G Mouse and
+the `18f8:1286` Instant USB Gaming Mouse through virtual input devices. Each
+mouse provides these back-button gestures:
 
 - Click with little or no movement to toggle Left Meta (held until toggled off).
 - Hold and move to the motion threshold to lock system-wide scrolling. Meta is
@@ -193,11 +219,12 @@ through virtual mouse and keyboard devices. Its back button behaves as follows:
 - Click again to leave scrolling mode.
 
 The forward button and ordinary pointer, wheel, and button input pass through.
-Stopping the service releases its exclusive grab so the physical mouse works
-normally again. The proxy retries while the mouse is disconnected. On startup
-and after a reconnect, it verifies that the selected event node provides pointer
-motion and otherwise finds a matching motion-capable node from the same physical
-interface.
+When both mice are connected, they share the Meta lock and either back button
+can cancel scrolling. Scrolling follows the mouse that started it. Both
+virtual pointers use the original proxy's Plasma mouse settings. The service
+retries disconnected devices and releases its exclusive grabs when it stops.
+If a configured event node lacks pointer motion, the service looks for a
+motion-capable node from the same physical interface.
 
 ### Install and start the service
 
@@ -245,13 +272,15 @@ to the virtual pointer. On Wayland, scrolling settings are saved per device name
 
 The packages install `90-shift-layout-mouse.conf`, which configures button 12
 scrolling for the virtual `Shift Layout Mouse Proxy` on the next X server
-start. To configure the current session without logging out, find the proxy and
-set its libinput properties directly:
+start. To configure the current session without logging out, find the proxy
+device ID in `xinput list` and set its libinput properties directly. Repeat for
+each connected proxy:
 
 ```sh
 xinput list --short
-xinput set-prop "Shift Layout Mouse Proxy" "libinput Scroll Method Enabled" 0 0 1
-xinput set-prop "Shift Layout Mouse Proxy" "libinput Button Scrolling Button" 12
+pointer=12 # Replace with the device ID from xinput list.
+xinput set-prop "$pointer" "libinput Scroll Method Enabled" 0 0 1
+xinput set-prop "$pointer" "libinput Button Scrolling Button" 12
 ```
 
 #### Wayland
@@ -276,7 +305,7 @@ udevadm info --query=path --name=/dev/input/"${pointer##*/}"
 ```
 
 Choose `Shift Layout Mouse Proxy`; its kernel path also contains
-`/devices/virtual/input/`. Then configure that pointer:
+`/devices/virtual/input/`. Configure each connected virtual pointer:
 
 ```sh
 busctl --user set-property org.kde.KWin "$pointer" \
@@ -340,13 +369,13 @@ to enable status publishing; an older service shows red.
 
 ### Configuration and troubleshooting
 
-The default device is
-`/dev/input/by-id/usb-1ea7_2.4G_Mouse-if01-event-mouse`. The second argument to
-the executable is the motion threshold, defaulting to 12 accumulated raw motion
-units across both axes. A larger value requires more movement to enter scrolling
-mode.
+With no arguments, the executable looks for both supported mice using their
+`/dev/input/by-id/` paths. It defaults to a threshold of 12 accumulated raw
+motion units across both axes. A larger value requires more movement to enter
+scrolling mode.
 
-To change the device path or threshold, create a systemd override:
+To choose one explicit device and optionally change its threshold, create a
+systemd override:
 
 ```sh
 sudo systemctl edit shift-layout-mouse.service

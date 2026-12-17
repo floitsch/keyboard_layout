@@ -1,7 +1,7 @@
 # Maintainer: Florian Loitsch <florian@toit.io>
 pkgname=shift_layout
 pkgver=1.0.0
-pkgrel=13
+pkgrel=14
 pkgdesc="Customized keyboard layout shifting digits"
 arch=('x86_64')
 url="https://github.com/floitsch/keyboard_layout"
@@ -43,9 +43,9 @@ md5sums=('4cfa726b4f987f3f5877419faa5b2f9c'
          'd0d30db2a56f4d1d6cff6c6aecad4192'
          'c349853f1684f008ef2da88db5a14e92'
          '9f459a678a66fcaa12120f875ccd3963'
-         'faf0e789c8e5b2bf264d1ee6c199fbe7'
-         '118ba879d4dc657017a68b7e51cacad8'
-         '10002f1e360f8de58eca38e2296936c5'
+         '56e3169a95a90d6f1777e9fef42c3e11'
+         '75eb4c174e11b99d5aea0707d6651d1a'
+         'c8897dee7bf32536ee1bbf9d43a03a81'
          '8ae91623f4198bab84bc867eda5d6c02'
          'b510919fbe5996740f9a8b68f13443b6'
          '10f9c5f6a5ee09dcdbe42e9b9f78c98b'

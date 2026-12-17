@@ -41,22 +41,79 @@ static int check_sequence(const char *label,
     perror("tmpfile");
     exit(1);
   }
-  struct gesture_state state = {0};
-  uint32_t last_scan = 0;
+  struct proxy_state proxy = {
+      .mice = {{.input_fd = 0, .mouse_fd = fileno(mouse_output)}},
+      .keyboard_fd = fileno(keyboard_output),
+      .back_input_fd = -1,
+      .scroll_mouse_fd = -1,
+      .threshold = 12,
+  };
   int failed = 0;
   for (size_t i = 0; i < input_count; ++i) {
-    if (process_event(&state, &last_scan, &input[i], 12,
-                      fileno(mouse_output), fileno(keyboard_output)) < 0) {
+    if (process_event(&proxy, &proxy.mice[0], &input[i]) != READ_OK) {
       fprintf(stderr, "%s: failed to process event %zu\n", label, i);
       failed = 1;
       break;
     }
   }
-  release_gesture(&state, fileno(mouse_output), fileno(keyboard_output));
+  release_gesture(&proxy, fileno(mouse_output), fileno(keyboard_output));
   failed |= expect_events(label, mouse_output, mouse, mouse_count);
   failed |= expect_events(label, keyboard_output, keyboard, keyboard_count);
   fclose(mouse_output);
   fclose(keyboard_output);
+  return failed;
+}
+
+static int check_cross_mouse_scroll(void) {
+  FILE *first_mouse = tmpfile();
+  FILE *second_mouse = tmpfile();
+  FILE *keyboard = tmpfile();
+  if (!first_mouse || !second_mouse || !keyboard) {
+    perror("tmpfile");
+    exit(1);
+  }
+  struct proxy_state proxy = {
+      .mice = {
+          {.input_fd = 0, .mouse_fd = fileno(first_mouse)},
+          {.input_fd = 1, .mouse_fd = fileno(second_mouse)},
+      },
+      .keyboard_fd = fileno(keyboard),
+      .back_input_fd = -1,
+      .scroll_mouse_fd = -1,
+      .threshold = 12,
+  };
+  const struct {
+    unsigned mouse;
+    struct input_event event;
+  } input[] = {
+      {0, EVENT(EV_KEY, BTN_SIDE, 1)},
+      {1, EVENT(EV_REL, REL_X, 20)},
+      {0, EVENT(EV_REL, REL_Y, 12)},
+      {1, EVENT(EV_KEY, BTN_BACK, 1)},
+      {0, EVENT(EV_KEY, BTN_SIDE, 0)},
+      {1, EVENT(EV_KEY, BTN_BACK, 0)},
+  };
+  int failed = 0;
+  for (size_t i = 0; i < COUNT(input); ++i) {
+    if (process_event(&proxy, &proxy.mice[input[i].mouse], &input[i].event) != READ_OK) {
+      fprintf(stderr, "cross-mouse scroll: failed to process event %zu\n", i);
+      failed = 1;
+      break;
+    }
+  }
+  // The second mouse's motion passes through and its back button releases
+  // the scroll button on the first mouse. Neither release toggles Meta.
+  const struct input_event first[] = {
+      EVENT(EV_KEY, BTN_TASK, 1), SYNC, EVENT(EV_REL, REL_Y, 12),
+      EVENT(EV_KEY, BTN_TASK, 0), SYNC,
+  };
+  const struct input_event second[] = {EVENT(EV_REL, REL_X, 20)};
+  failed |= expect_events("first mouse", first_mouse, first, COUNT(first));
+  failed |= expect_events("second mouse", second_mouse, second, COUNT(second));
+  failed |= expect_events("shared keyboard", keyboard, NULL, 0);
+  fclose(first_mouse);
+  fclose(second_mouse);
+  fclose(keyboard);
   return failed;
 }
 
@@ -129,6 +186,7 @@ int main(void) {
   failed |= check_sequence("ordinary mouse input", passthrough,
                            COUNT(passthrough), passthrough, COUNT(passthrough),
                            NULL, 0);
+  failed |= check_cross_mouse_scroll();
   if (!failed) puts("mouse proxy event tests passed");
   return failed;
 }

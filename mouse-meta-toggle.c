@@ -19,10 +19,12 @@
 #include <sys/ioctl.h>
 #include <sys/pidfd.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_DEVICE "/dev/input/by-id/usb-1ea7_2.4G_Mouse-if01-event-mouse"
+#define INSTANT_DEVICE "/dev/input/by-id/usb-INSTANT_USB_GAMING_MOUSE-event-mouse"
 #define DEFAULT_MOTION_THRESHOLD 12U
 #define BACK_SCAN_CODE 0x90004U
 // libinput can replay a scroll button as a click when scrolling is cancelled.
@@ -159,6 +161,22 @@ struct gesture_state {
   uint64_t motion;
 };
 
+struct mouse_proxy {
+  const char *device;
+  int input_fd;
+  int mouse_fd;
+  uint32_t last_scan;
+};
+
+struct proxy_state {
+  struct mouse_proxy mice[2];
+  struct gesture_state gesture;
+  int keyboard_fd;
+  int back_input_fd;
+  int scroll_mouse_fd;
+  unsigned threshold;
+};
+
 struct actions {
   int meta;
   int scroll;
@@ -281,20 +299,20 @@ static int emit_key(int fd, unsigned code, int value) {
   return write_event(fd, EV_SYN, SYN_REPORT, 0);
 }
 
-static int apply_actions(
-    int mouse_fd, int keyboard_fd, const struct actions *actions) {
+static int apply_actions(struct proxy_state *proxy, struct mouse_proxy *mouse,
+                         const struct actions *actions) {
   if (actions->meta >= 0) {
-    if (emit_key(keyboard_fd, KEY_LEFTMETA, actions->meta) < 0) return -1;
+    if (emit_key(proxy->keyboard_fd, KEY_LEFTMETA, actions->meta) < 0) return -1;
     fprintf(stderr, "Meta %s\n", actions->meta ? "locked" : "released");
-    publish_status(actions->meta ? "meta" : "idle");
   }
   if (actions->scroll >= 0) {
-    if (emit_key(mouse_fd, SCROLL_BUTTON, actions->scroll) < 0) {
-      perror("emit scroll action");
-      return -1;
-    }
+    if (actions->scroll == 1) proxy->scroll_mouse_fd = mouse->mouse_fd;
+    if (emit_key(proxy->scroll_mouse_fd, SCROLL_BUTTON, actions->scroll) < 0) return -1;
+    if (actions->scroll == 0) proxy->scroll_mouse_fd = -1;
     fprintf(stderr, "scroll %s\n", actions->scroll ? "locked" : "released");
     publish_status(actions->scroll ? "scroll" : "idle");
+  } else if (actions->meta >= 0) {
+    publish_status(actions->meta ? "meta" : "idle");
   }
   return 0;
 }
@@ -359,6 +377,12 @@ static int create_virtual_mouse(int input_fd) {
   }
 
   struct uinput_setup setup = {.id = id};
+  // KWin keys pointer settings by vendor, product and name. Give the supported
+  // Instant mouse the original proxy's identity so both use those settings.
+  if (id.bustype == BUS_USB && id.vendor == 0x18f8 && id.product == 0x1286) {
+    setup.id.vendor = 0x1ea7;
+    setup.id.product = 0x0066;
+  }
   snprintf(setup.name, sizeof(setup.name), "Shift Layout Mouse Proxy");
   if (ioctl(fd, UI_DEV_SETUP, &setup) < 0 ||
       ioctl(fd, UI_DEV_CREATE) < 0) {
@@ -480,117 +504,156 @@ static int open_mouse_device(const char *device) {
   return pointer_fd;
 }
 
-static int process_event(struct gesture_state *state, uint32_t *last_scan,
-                         const struct input_event *event, unsigned threshold,
-                         int mouse_fd, int keyboard_fd) {
-  struct actions actions = no_actions();
+static void release_gesture(struct proxy_state *proxy, int mouse_fd,
+                            int keyboard_fd) {
+  if (keyboard_fd >= 0 && proxy->gesture.meta_locked) {
+    emit_key(keyboard_fd, KEY_LEFTMETA, 0);
+    proxy->gesture.meta_locked = false;
+  }
+  if (mouse_fd >= 0 && proxy->scroll_mouse_fd == mouse_fd) {
+    emit_key(mouse_fd, SCROLL_BUTTON, 0);
+    proxy->scroll_mouse_fd = -1;
+    proxy->gesture.scroll_locked = false;
+  }
+}
+
+static void disconnect_mouse(struct proxy_state *proxy,
+                             struct mouse_proxy *mouse) {
+  if (mouse->mouse_fd >= 0 && proxy->scroll_mouse_fd == mouse->mouse_fd) {
+    release_gesture(proxy, mouse->mouse_fd, -1);
+    usleep(20000);
+    publish_status("idle");
+  }
+  destroy_virtual_device(mouse->mouse_fd);
+  mouse->mouse_fd = -1;
+
+  if (mouse->input_fd < 0) return;
+  if (proxy->back_input_fd == mouse->input_fd) {
+    proxy->back_input_fd = -1;
+    proxy->gesture.back = BACK_IDLE;
+    proxy->gesture.motion = 0;
+  }
+  ioctl(mouse->input_fd, EVIOCGRAB, 0);
+  close(mouse->input_fd);
+  mouse->input_fd = -1;
+  mouse->last_scan = 0;
+}
+
+static void disconnect_keyboard(struct proxy_state *proxy) {
+  if (proxy->keyboard_fd < 0) return;
+  if (proxy->gesture.meta_locked) {
+    release_gesture(proxy, -1, proxy->keyboard_fd);
+    usleep(20000);
+  }
+  destroy_virtual_device(proxy->keyboard_fd);
+  proxy->keyboard_fd = -1;
+  proxy->gesture = (struct gesture_state){0};
+  publish_status("waiting");
+}
+
+static void connect_mouse(struct proxy_state *proxy, struct mouse_proxy *mouse) {
+  mouse->input_fd = open_mouse_device(mouse->device);
+  if (mouse->input_fd < 0) return;
+
+  if (ioctl(mouse->input_fd, EVIOCGRAB, 1) < 0) {
+    perror("EVIOCGRAB");
+    goto error;
+  }
+  mouse->mouse_fd = create_virtual_mouse(mouse->input_fd);
+  if (mouse->mouse_fd < 0) goto error;
+
+  bool first_mouse = proxy->keyboard_fd < 0;
+  if (first_mouse) {
+    struct input_id id;
+    if (ioctl(mouse->input_fd, EVIOCGID, &id) < 0) {
+      perror("EVIOCGID");
+      goto error;
+    }
+    proxy->keyboard_fd = create_virtual_keyboard(&id);
+    if (proxy->keyboard_fd < 0) goto error;
+  }
+  usleep(100000);
+
+  fprintf(stderr, "proxying %s with motion threshold %u\n",
+          mouse->device, proxy->threshold);
+  if (first_mouse) publish_status("idle");
+  return;
+
+error:
+  disconnect_mouse(proxy, mouse);
+}
+
+enum read_result {
+  READ_OK,
+  READ_DISCONNECTED,
+  READ_ERROR,
+};
+
+static enum read_result process_event(struct proxy_state *proxy,
+                                      struct mouse_proxy *mouse,
+                                      const struct input_event *event) {
   if (event->type == EV_MSC && event->code == MSC_SCAN) {
-    *last_scan = (uint32_t)event->value;
-    return 0;
+    mouse->last_scan = (uint32_t)event->value;
+    return READ_OK;
   }
   if (event->type == EV_SYN && event->code == SYN_DROPPED) {
-    fprintf(stderr, "input event buffer overrun; reconnecting\n");
-    return -1;
+    fprintf(stderr, "input event buffer overrun; reconnecting %s\n", mouse->device);
+    return READ_DISCONNECTED;
   }
   if (event->type == EV_KEY) {
     bool is_back = event->code == BTN_SIDE || event->code == BTN_BACK ||
-                   *last_scan == BACK_SCAN_CODE;
-    *last_scan = 0;
+                   mouse->last_scan == BACK_SCAN_CODE;
+    mouse->last_scan = 0;
     if (is_back) {
-      actions = handle_back(state, event->value);
-      return apply_actions(mouse_fd, keyboard_fd, &actions);
+      // Keep a pending gesture on its originating mouse. Once scrolling is
+      // locked, either back button can cancel it, even before the first release.
+      if (event->value == 1 &&
+          (proxy->back_input_fd < 0 || proxy->gesture.scroll_locked)) {
+        proxy->back_input_fd = mouse->input_fd;
+      }
+      if (proxy->back_input_fd != mouse->input_fd) return READ_OK;
+
+      struct actions actions = handle_back(&proxy->gesture, event->value);
+      if (event->value == 0) proxy->back_input_fd = -1;
+      return apply_actions(proxy, mouse, &actions) < 0 ? READ_ERROR : READ_OK;
     }
   }
-  if (event->type == EV_REL &&
-      (event->code == REL_X || event->code == REL_Y)) {
-    actions = handle_motion(state, event->value, threshold);
-    if (apply_actions(mouse_fd, keyboard_fd, &actions) < 0) return -1;
+  if (event->type == EV_REL && (event->code == REL_X || event->code == REL_Y) &&
+      proxy->back_input_fd == mouse->input_fd) {
+    struct actions actions = handle_motion(
+        &proxy->gesture, event->value, proxy->threshold);
+    if (apply_actions(proxy, mouse, &actions) < 0) return READ_ERROR;
   }
-  if (event->type == EV_MSC) return 0;
-  if (write(mouse_fd, event, sizeof(*event)) != (ssize_t)sizeof(*event)) {
+  if (event->type == EV_MSC) return READ_OK;
+  if (write(mouse->mouse_fd, event, sizeof(*event)) != (ssize_t)sizeof(*event)) {
     perror("forward mouse event");
-    return -1;
+    return READ_DISCONNECTED;
   }
-  if (event->type == EV_SYN) *last_scan = 0;
-  return 0;
+  if (event->type == EV_SYN) mouse->last_scan = 0;
+  return READ_OK;
 }
 
-static void release_gesture(
-    const struct gesture_state *state, int mouse_fd, int keyboard_fd) {
-  if (state->meta_locked && keyboard_fd >= 0) {
-    emit_key(keyboard_fd, KEY_LEFTMETA, 0);
+static enum read_result read_mouse_events(struct proxy_state *proxy,
+                                          struct mouse_proxy *mouse) {
+  struct input_event events[64];
+  ssize_t size = read(mouse->input_fd, events, sizeof(events));
+  if (size < 0) {
+    if (errno == EINTR) return READ_OK;
+    if (errno != ENODEV) perror("read mouse events");
+    return READ_DISCONNECTED;
   }
-  if (state->scroll_locked && mouse_fd >= 0) {
-    emit_key(mouse_fd, SCROLL_BUTTON, 0);
-  }
-}
-
-static int run_proxy(const char *device, unsigned threshold) {
-  struct gesture_state state = {0};
-  struct input_id mouse_id = {0};
-  int input_fd = -1;
-  int mouse_fd = -1;
-  int keyboard_fd = -1;
-  int result = -1;
-  uint32_t last_scan = 0;
-
-  input_fd = open_mouse_device(device);
-  if (input_fd < 0) return -1;
-  if (ioctl(input_fd, EVIOCGRAB, 1) < 0) {
-    perror("EVIOCGRAB");
-    goto cleanup;
-  }
-  if (ioctl(input_fd, EVIOCGID, &mouse_id) < 0) {
-    perror("EVIOCGID");
-    goto cleanup;
+  if (size == 0) return READ_DISCONNECTED;
+  if ((size_t)size % sizeof(events[0]) != 0) {
+    fprintf(stderr, "short mouse event read\n");
+    return READ_DISCONNECTED;
   }
 
-  mouse_fd = create_virtual_mouse(input_fd);
-  if (mouse_fd < 0) goto cleanup;
-  keyboard_fd = create_virtual_keyboard(&mouse_id);
-  if (keyboard_fd < 0) goto cleanup;
-  usleep(100000);
-  fprintf(stderr, "proxying %s with motion threshold %u\n", device, threshold);
-  publish_status("idle");
-
-  while (!stop_requested) {
-    struct input_event events[64];
-    ssize_t size = read(input_fd, events, sizeof(events));
-    if (size < 0) {
-      if (errno == EINTR && stop_requested) {
-        result = 0;
-        break;
-      }
-      if (errno == EINTR) continue;
-      perror("read mouse events");
-      break;
-    }
-    if (size == 0) break;
-    if ((size_t)size % sizeof(events[0]) != 0) {
-      fprintf(stderr, "short mouse event read\n");
-      break;
-    }
-
-    size_t count = (size_t)size / sizeof(events[0]);
-    for (size_t i = 0; i < count; ++i) {
-      if (process_event(&state, &last_scan, &events[i], threshold,
-                        mouse_fd, keyboard_fd) < 0) {
-        goto cleanup;
-      }
-    }
+  size_t count = (size_t)size / sizeof(events[0]);
+  for (size_t i = 0; i < count; ++i) {
+    enum read_result result = process_event(proxy, mouse, &events[i]);
+    if (result != READ_OK) return result;
   }
-
-cleanup:
-  publish_status("waiting");
-  release_gesture(&state, mouse_fd, keyboard_fd);
-  if (keyboard_fd >= 0 || mouse_fd >= 0) usleep(20000);
-  destroy_virtual_device(keyboard_fd);
-  destroy_virtual_device(mouse_fd);
-  if (input_fd >= 0) {
-    ioctl(input_fd, EVIOCGRAB, 0);
-    close(input_fd);
-  }
-  return result;
+  return READ_OK;
 }
 
 static void handle_signal(int signal_number) {
@@ -598,14 +661,83 @@ static void handle_signal(int signal_number) {
   stop_requested = 1;
 }
 
-static void wait_before_retry(void) {
-  struct timespec delay = {.tv_sec = 1};
-  while (!stop_requested && nanosleep(&delay, &delay) < 0 && errno == EINTR) {
+static int run_proxies(const char *device, unsigned threshold) {
+  struct proxy_state proxy = {
+      .mice = {
+          {.device = device ? device : DEFAULT_DEVICE, .input_fd = -1, .mouse_fd = -1},
+          {.device = device ? NULL : INSTANT_DEVICE, .input_fd = -1, .mouse_fd = -1},
+      },
+      .keyboard_fd = -1,
+      .back_input_fd = -1,
+      .scroll_mouse_fd = -1,
+      .threshold = threshold,
+  };
+  size_t count = sizeof(proxy.mice) / sizeof(proxy.mice[0]);
+  struct pollfd fds[1 + sizeof(proxy.mice) / sizeof(proxy.mice[0])];
+  int result = 1;
+
+  // Retry missing devices even while another mouse is continuously sending events.
+  int retry_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+  struct itimerspec retry = {.it_value = {.tv_nsec = 1}, .it_interval = {.tv_sec = 1}};
+  if (retry_fd < 0 || timerfd_settime(retry_fd, 0, &retry, NULL) < 0) {
+    perror("set device retry timer");
+    if (retry_fd >= 0) close(retry_fd);
+    return result;
   }
+
+  fds[0] = (struct pollfd){.fd = retry_fd, .events = POLLIN};
+  publish_status("waiting");
+  while (!stop_requested) {
+    for (size_t i = 0; i < count; ++i) {
+      fds[i + 1] = (struct pollfd){.fd = proxy.mice[i].input_fd, .events = POLLIN};
+    }
+
+    if (poll(fds, count + 1, -1) < 0) {
+      if (errno == EINTR) continue;
+      perror("poll mouse devices");
+      goto cleanup;
+    }
+
+    bool connected = false;
+    for (size_t i = 0; i < count; ++i) {
+      struct mouse_proxy *mouse = &proxy.mice[i];
+      if (fds[i + 1].revents != 0) {
+        enum read_result read_result = read_mouse_events(&proxy, mouse);
+        if (read_result == READ_ERROR) {
+          perror("emit gesture action");
+          goto cleanup;
+        }
+        if (read_result == READ_DISCONNECTED) disconnect_mouse(&proxy, mouse);
+      }
+      if (mouse->input_fd >= 0) connected = true;
+    }
+    if (!connected) disconnect_keyboard(&proxy);
+
+    if (fds[0].revents & POLLIN) {
+      uint64_t expirations;
+      if (read(retry_fd, &expirations, sizeof(expirations)) < 0) {
+        if (errno == EINTR) continue;
+        perror("read device retry timer");
+        goto cleanup;
+      }
+      for (size_t i = 0; i < count; ++i) {
+        struct mouse_proxy *mouse = &proxy.mice[i];
+        if (mouse->device && mouse->input_fd < 0) connect_mouse(&proxy, mouse);
+      }
+    }
+  }
+  result = 0;
+
+cleanup:
+  for (size_t i = 0; i < count; ++i) disconnect_mouse(&proxy, &proxy.mice[i]);
+  disconnect_keyboard(&proxy);
+  close(retry_fd);
+  publish_status("stopped");
+  return result;
 }
 
 int main(int argc, char **argv) {
-  const char *device = DEFAULT_DEVICE;
+  const char *device = NULL;
   unsigned threshold = DEFAULT_MOTION_THRESHOLD;
 
   if (argc == 2 && strcmp(argv[1], "--self-test") == 0) return self_test();
@@ -635,11 +767,5 @@ int main(int argc, char **argv) {
   sigaction(SIGINT, &action, NULL);
   sigaction(SIGTERM, &action, NULL);
 
-  while (!stop_requested) {
-    publish_status("waiting");
-    run_proxy(device, threshold);
-    if (!stop_requested) wait_before_retry();
-  }
-  publish_status("stopped");
-  return 0;
+  return run_proxies(device, threshold);
 }
